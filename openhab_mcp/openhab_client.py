@@ -1856,7 +1856,7 @@ class OpenHABClient:
         start_idx = (page - 1) * page_size
         end_idx = min(start_idx + page_size, total_items)
         
-        paginated_items = all_items[start_idx:end_idx]
+        paginated_items = [self._secret_masker.mask_inbox_item(i) for i in all_items[start_idx:end_idx]]
         
         return {
             "items": paginated_items,

@@ -107,23 +107,39 @@ class SecretMasker:
             if (k in declared and _normalize(k) not in non_secret) or is_secret_name(k)
         }
 
-    def mask_thing(self, thing: Dict[str, Any]) -> Dict[str, Any]:
-        """Mask secret configuration values of a thing dict in place and return it."""
-        if not redaction_enabled() or not isinstance(thing, dict):
-            return thing
-        config = thing.get("configuration")
-        if not isinstance(config, dict) or not config:
-            return thing
-        for key in self.secret_keys(thing.get("thingTypeUID"), config.keys()):
-            value = config.get(key)
+    def _mask_values(self, thing_type_uid: Optional[str], values: Any) -> None:
+        """Mask secret entries of a configuration-like dict in place."""
+        if not isinstance(values, dict) or not values:
+            return
+        for key in self.secret_keys(thing_type_uid, values.keys()):
+            value = values.get(key)
             # Only strings and numbers can hold a credential (a numeric PIN); flags such
             # as tokenAutoManaged=true stay visible.
             if isinstance(value, bool) or not isinstance(value, (str, int, float)):
                 continue
             if value == "" or is_variable_reference(value):
                 continue
-            config[key] = PLACEHOLDER
+            values[key] = PLACEHOLDER
+
+    def mask_thing(self, thing: Dict[str, Any]) -> Dict[str, Any]:
+        """Mask secret configuration values of a thing dict in place and return it."""
+        if not redaction_enabled() or not isinstance(thing, dict):
+            return thing
+        self._mask_values(thing.get("thingTypeUID"), thing.get("configuration"))
         return thing
+
+    def mask_inbox_item(self, item: Dict[str, Any]) -> Dict[str, Any]:
+        """Mask secret properties of an inbox (discovery result) item in place.
+
+        Discovery results carry what becomes the thing configuration in their
+        properties (e.g. a miio device token), so the same rules apply: the config
+        description of the thing type plus the name patterns. Approving an inbox
+        item does not need the values; openHAB copies them server-side.
+        """
+        if not redaction_enabled() or not isinstance(item, dict):
+            return item
+        self._mask_values(item.get("thingTypeUID"), item.get("properties"))
+        return item
 
     @staticmethod
     def restore_placeholders(new_config: Dict[str, Any], stored_config: Dict[str, Any]) -> Dict[str, Any]:

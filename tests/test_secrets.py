@@ -138,3 +138,28 @@ class TestClientSecretsAndThings(unittest.TestCase):
         self.assertTrue(call.args[0].endswith("/rest/things/unifi%3Acontroller%3Ac1/enable"))
         self.assertEqual(call.kwargs["data"], "false")
         self.assertEqual(result["statusInfo"]["statusDetail"], "DISABLED")
+
+
+class TestInboxMasking(unittest.TestCase):
+    def test_inbox_token_masked_by_name(self):
+        masker = SecretMasker(lambda uid: None)
+        item = {"thingTypeUID": "miio:generic",
+                "properties": {"deviceId": "123456789", "host": "192.0.2.10",
+                               "token": "00112233445566778899aabbccddeeff"}}
+        masker.mask_inbox_item(item)
+        self.assertEqual(item["properties"]["token"], PLACEHOLDER)
+        self.assertEqual(item["properties"]["deviceId"], "123456789")
+        self.assertEqual(item["properties"]["host"], "192.0.2.10")
+
+    def test_inbox_masked_by_thing_type_password_context(self):
+        masker = SecretMasker(lambda uid: {"configParameters": [
+            {"name": "deviceSecret", "context": "password"}, {"name": "host"}]})
+        item = {"thingTypeUID": "x:y", "properties": {"deviceSecret": "abc", "host": "h"}}
+        masker.mask_inbox_item(item)
+        self.assertEqual(item["properties"]["deviceSecret"], PLACEHOLDER)
+        self.assertEqual(item["properties"]["host"], "h")
+
+    def test_inbox_without_properties(self):
+        masker = SecretMasker(lambda uid: None)
+        item = {"thingTypeUID": "astro:moon"}
+        self.assertEqual(masker.mask_inbox_item(item), {"thingTypeUID": "astro:moon"})

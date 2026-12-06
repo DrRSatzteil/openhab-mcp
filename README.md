@@ -121,7 +121,8 @@ The server can be configured using environment variables or a `.env` file in the
 ### Secret Masking
 Thing configurations often contain credentials (controller passwords, API tokens, cloud keys).
 Everything a tool returns ends up in the model's context, so these values are masked as
-`***REDACTED***` in `get_thing`, `list_things` and `get_thing_context` by default. A parameter
+`***REDACTED***` in `get_thing`, `list_things`, `get_thing_context` and the properties of
+`list_inbox_things` (e.g. discovered device tokens) by default. A parameter
 counts as secret if its thing type declares it with `context: password`, or if its name looks
 like one (`password`, `token`, `apiKey`, `secret`, `pin`, ...). Values that only reference a
 variable (`${...}`) stay visible. Sending the placeholder back through `update_thing` keeps the
