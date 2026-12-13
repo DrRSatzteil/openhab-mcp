@@ -130,19 +130,21 @@ class OpenHABClient:
         if not filter_fields or "members" in filter_fields:
             params["recursive"] = "true"
 
-        # Choose endpoint: group members or all items
         if filter_group:
-            url = f"{self.base_url}/rest/items/{quote(filter_group, safe='')}/members"
-            params["recursive"] = "true"
+            # openHAB has no GET /items/{name}/members endpoint: fetch the group
+            # recursively and flatten its member tree. The single-item endpoint
+            # ignores tags/type/fields, so those filters are applied here.
+            response_json = self._flatten_group_members(
+                filter_group,
+                filter_tag=filter_tag,
+                filter_type=filter_type,
+                keep_members=bool(output_fields and "members" in output_fields),
+            )
         else:
-            url = f"{self.base_url}/rest/items"
+            response = self.session.get(f"{self.base_url}/rest/items", params=params)
+            response.raise_for_status()
+            response_json = response.json()
 
-        # Make the API request
-        response = self.session.get(url, params=params)
-        response.raise_for_status()
-
-        # Process the response
-        response_json = response.json()
         processed_items = []
         
         for item in response_json:
@@ -181,6 +183,43 @@ class OpenHABClient:
                 "has_previous": page > 1
             }
         }
+
+    def _flatten_group_members(
+        self,
+        group_name: str,
+        filter_tag: Optional[str] = None,
+        filter_type: Optional[str] = None,
+        keep_members: bool = False,
+    ) -> List[Dict[str, Any]]:
+        """Return all (transitive) members of a group as a flat, de-duplicated list."""
+        response = self.session.get(
+            f"{self.base_url}/rest/items/{quote(group_name, safe='')}",
+            params={"recursive": "true"},
+        )
+        response.raise_for_status()
+        group = response.json()
+
+        wanted_tags = {t.strip() for t in filter_tag.split(",") if t.strip()} if filter_tag else set()
+        flat: List[Dict[str, Any]] = []
+        seen: Set[str] = set()
+        stack = list(reversed(group.get("members") or []))
+        while stack:
+            member = stack.pop()
+            name = member.get("name", "")
+            if name in seen:
+                continue
+            seen.add(name)
+            nested = member.get("members") or []
+            stack.extend(reversed(nested))
+            if not keep_members:
+                member = {k: v for k, v in member.items() if k != "members"}
+            item_type = member.get("type", "")
+            if filter_type and filter_type not in (item_type, item_type.split(":")[0]):
+                continue
+            if wanted_tags and not wanted_tags.intersection(member.get("tags") or []):
+                continue
+            flat.append(member)
+        return flat
 
     def get_item(self, item_name: str) -> Dict[str, Any]:
         """

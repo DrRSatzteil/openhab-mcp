@@ -79,6 +79,7 @@ class ItemsTestBase(unittest.TestCase):
         self.session.post.return_value = resp(None, 201)
         self.session.delete.return_value = resp(None, 200)
         self._items_by_name: dict = {}  # name → item dict
+        self._groups: dict = {}  # group name → group item with nested members (recursive GET)
         self._setup_get_dispatch()
 
     def _setup_get_dispatch(self):
@@ -99,9 +100,10 @@ class ItemsTestBase(unittest.TestCase):
                 if category:
                     return resp([t for t in tags if t.get('category') == category])
                 return resp(tags)
-            # /rest/items/{name}/members — group members
-            if re.search(r'/rest/items/[^/]+/members$', url):
-                return resp(copy.deepcopy(list(self._items_by_name.values())))
+            # /rest/items/{group}?recursive=true — group with nested members
+            m = re.search(r'/rest/items/([^/]+)$', url)
+            if m and m.group(1) in self._groups:
+                return resp(copy.deepcopy(self._groups[m.group(1)]))
             # /rest/items — item list, optionally filtered by name
             if '/rest/items' in url:
                 name_filter = (kwargs.get('params') or {}).get('name')
@@ -374,20 +376,38 @@ class TestOpenHABItems(ItemsTestBase):
         self.assertEqual(updated.get("groupNames", []), [])
 
     def test_list_items_filter_group(self):
-        members = [SWITCH_ITEM, DIMMER_ITEM]
-        # Patch dispatcher so /members endpoint returns our list
-        self._items_by_name.update({i["name"]: i for i in members})
+        # openHAB has no GET /items/{name}/members: the group is fetched recursively
+        sub_group = dict(GROUP_ITEM, name="TestItem_SubGroup", members=[DIMMER_ITEM])
+        self._groups["Indoor_Room_Bedroom"] = {
+            "name": "Indoor_Room_Bedroom", "type": "Group",
+            "members": [SWITCH_ITEM, sub_group],
+        }
 
         result = self.client.list_items(filter_group="Indoor_Room_Bedroom")
-        self.assertEqual(len(result["items"]), 2)
-        names = [i["name"] for i in result["items"]]
-        self.assertIn("TestItem_Switch1", names)
-        self.assertIn("TestItem_Dimmer1", names)
+        names = sorted(i["name"] for i in result["items"])
+        self.assertEqual(names, ["TestItem_Dimmer1", "TestItem_SubGroup", "TestItem_Switch1"])
+        sub = next(i for i in result["items"] if i["name"] == "TestItem_SubGroup")
+        self.assertNotIn("members", sub)  # flattened, no duplicated nesting
 
-        # Verify the correct endpoint was called
-        called_urls = [str(call[0][0]) for call in self.session.get.call_args_list]
-        self.assertTrue(any('/members' in u for u in called_urls))
-        self.assertTrue(any('Indoor_Room_Bedroom' in u for u in called_urls))
+        called = [(str(c[0][0]), c[1].get("params")) for c in self.session.get.call_args_list]
+        self.assertFalse(any("/members" in u for u, _ in called))
+        self.assertTrue(any(u.endswith("/rest/items/Indoor_Room_Bedroom") and p == {"recursive": "true"}
+                            for u, p in called))
+
+    def test_list_items_filter_group_with_tag_and_type(self):
+        light = dict(SWITCH_ITEM, name="TestItem_Light", tags=["Control", "Light"])
+        temp = dict(DIMMER_ITEM, name="TestItem_Temp", type="Number:Temperature", tags=["Measurement", "Temperature"])
+        self._groups["loc_office"] = {"name": "loc_office", "type": "Group", "members": [
+            dict(GROUP_ITEM, name="eq_lamp", tags=["Lamp"], members=[light]), temp]}
+
+        by_tag = self.client.list_items(filter_group="loc_office", filter_tag="Light")["items"]
+        self.assertEqual([i["name"] for i in by_tag], ["TestItem_Light"])
+
+        by_type = self.client.list_items(filter_group="loc_office", filter_type="Number")["items"]
+        self.assertEqual([i["name"] for i in by_type], ["TestItem_Temp"])
+
+        by_both = self.client.list_items(filter_group="loc_office", filter_tag="Light", filter_type="Number")["items"]
+        self.assertEqual(by_both, [])
 
     def test_list_items_filter_label(self):
         self._register(SWITCH_ITEM, DIMMER_ITEM, GROUP_ITEM)
