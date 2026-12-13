@@ -19,7 +19,8 @@ def thing(type_uid, config):
 
 class TestSecretNames(unittest.TestCase):
     def test_patterns(self):
-        for name in ["password", "apiKey", "api_key", "token", "clientSecret", "pin", "accessKey"]:
+        for name in ["password", "apiKey", "api_key", "token", "clientSecret", "pin", "accessKey",
+                     "encryptionKey", "networkKey", "localKey", "security_keys"]:
             self.assertTrue(is_secret_name(name), name)
         for name in ["host", "port", "username", "refresh", "pinNumber", "keyboardLayout"]:
             self.assertFalse(is_secret_name(name), name)
@@ -42,6 +43,13 @@ class TestSecretMasker(unittest.TestCase):
         self.assertEqual(t["configuration"], {"host": "10.0.0.1", "password": PLACEHOLDER})
         nvr = self.masker.mask_thing(thing("unifi:nvr", {"token": "abc", "tokenAutoManaged": True}))
         self.assertEqual(nvr["configuration"], {"token": PLACEHOLDER, "tokenAutoManaged": True})
+
+    def test_esphome_encryption_key_masked(self):
+        # ESPHome binding declares no password context for its API encryption key
+        t = self.masker.mask_thing(thing("esphome:device", {
+            "hostname": "assistant1.local.", "encryptionKey": "dummy-base64-key=", "port": 6053}))
+        self.assertEqual(t["configuration"], {
+            "hostname": "assistant1.local.", "encryptionKey": PLACEHOLDER, "port": 6053})
 
     def test_declared_password_context_with_unusual_name(self):
         masker = SecretMasker(lambda uid: {"configParameters": [{"name": "zugang", "context": "password"}]})

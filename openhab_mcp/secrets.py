@@ -39,6 +39,10 @@ _SECRET_FRAGMENTS = (
 )
 # Exact (normalized) names that are secret but too short to match as fragments.
 _SECRET_EXACT = {"pin", "pincode", "pwd", "key", "psk", "auth"}
+# Suffixes that mark a parameter as secret: names ending in "key" are almost always
+# key material in thing configs (ESPHome encryptionKey, Z-Wave networkKey, Tuya
+# localKey), while names merely containing "key" (keyboardLayout) are not.
+_SECRET_SUFFIXES = ("key", "keys")
 
 _VARIABLE_REF = re.compile(r"^\$\{[^}]+\}$")
 
@@ -68,7 +72,11 @@ def is_secret_name(name: str) -> bool:
         return False
     if n in _env_set("OPENHAB_MCP_SECRET_PARAMS"):
         return True
-    return n in _SECRET_EXACT or any(f in n for f in _SECRET_FRAGMENTS)
+    return (
+        n in _SECRET_EXACT
+        or any(f in n for f in _SECRET_FRAGMENTS)
+        or n.endswith(_SECRET_SUFFIXES)
+    )
 
 
 def is_variable_reference(value: Any) -> bool:
