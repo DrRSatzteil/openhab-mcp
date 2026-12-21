@@ -9,6 +9,7 @@ connects to a real openHAB instance via its REST API.
 import os
 import sys
 import logging
+from datetime import datetime, timezone
 from typing import Dict, List, Optional, Any, Union
 from pathlib import Path
 from dotenv import load_dotenv
@@ -39,7 +40,8 @@ from openhab_mcp.logs import read_log as _read_log
 from openhab_mcp.thing_context import get_thing_context as _get_thing_context
 from openhab_mcp.health import analyze_model_health as _analyze_model_health
 from openhab_mcp import suppressions as _suppressions
-from openhab_mcp.admin_changelog import audit_log, read_entries as _read_admin_changes
+from openhab_mcp.admin_changelog import audit_log, read_entries as _read_admin_changes, _append as _append_admin_change
+from openhab_mcp.js_libs import JsLibraryStore, JsLibError
 
 # Load environment variables from .env file
 env_file = Path(".env")
@@ -80,6 +82,11 @@ logger.info("  OPENHAB_PASSWORD: Set" if os.environ.get("OPENHAB_PASSWORD") else
 logger.info("  OPENHAB_MCP_REDACT_SECRETS: " + os.environ.get("OPENHAB_MCP_REDACT_SECRETS", "true (default)"))
 
 OPENHAB_LOG_PATH = os.environ.get("OPENHAB_LOG_PATH")
+OPENHAB_JS_LIB_PATH = os.environ.get("OPENHAB_JS_LIB_PATH")
+OPENHAB_JS_LIB_PROTECTED = [
+    p.strip() for p in os.environ.get("OPENHAB_JS_LIB_PROTECTED", "openhab").split(",") if p.strip()
+]
+logger.info(f"  OPENHAB_JS_LIB_PATH: {OPENHAB_JS_LIB_PATH or 'Not set (manage_js_libraries disabled)'}")
 
 # Get sensitive variables (not logged)
 OPENHAB_API_TOKEN = os.environ.get("OPENHAB_API_TOKEN")
@@ -1519,6 +1526,102 @@ def manage_logs(
 
     else:
         return {"error": f"Unknown action '{action}'. Use: list_loggers | set_level | reset_level | read"}
+
+
+@mcp.tool()
+def manage_js_libraries(
+    action: str = Field(
+        ...,
+        description="list | read | write | delete | history | restore",
+    ),
+    path: Optional[str] = Field(
+        None,
+        description="File path relative to automation/js/node_modules, e.g. 'echo/index.js'. "
+                    "Required for all actions except list.",
+    ),
+    content: Optional[str] = Field(
+        None,
+        description="Full new file content (UTF-8). Used by: write.",
+    ),
+    expected_sha256: Optional[str] = Field(
+        None,
+        description="Optimistic lock. write/delete: sha256 from the last read; the call fails if the "
+                    "file changed since. 'new' = only create, fail if the file exists. Omit to skip the check.",
+    ),
+    backup: Optional[str] = Field(
+        None,
+        description="Backup path from history (e.g. '.mcp-history/echo/index.js.20261221T...Z'). Used by: restore.",
+    ),
+) -> Dict[str, Any]:
+    """Maintain shared JavaScript libraries for openHAB JS Scripting rules.
+
+    Rules load them with require('<library>'), e.g. require('echo') loads
+    automation/js/node_modules/echo (package.json "main", or index.js).
+    One directory per library; files must be inside a library directory.
+
+      list     — libraries with their files (size, modification time)
+      read     — file content plus its sha256 (pass it to write/delete)
+      write    — create or replace a file (.js .mjs .cjs .json .md, max 256 KB);
+                 the previous version is kept as a backup
+      delete   — delete a file (backup kept); empty directories are removed
+      history  — backups of a file, newest first
+      restore  — write a backup back as the current version
+
+    Protected libraries (openhab-js itself and scoped @packages) cannot be changed.
+    Prefer keeping the source in git and deploying from there.
+
+    Requires OPENHAB_JS_LIB_PATH and a writable volume mount, e.g.:
+      volumes:
+        - /etc/openhab/automation/js/node_modules:/app/js-lib
+      environment:
+        - OPENHAB_JS_LIB_PATH=/app/js-lib
+    """
+    if not OPENHAB_JS_LIB_PATH:
+        return {
+            "error": "OPENHAB_JS_LIB_PATH is not configured.",
+            "hint": "Mount $OPENHAB_CONF/automation/js/node_modules writable into the container and set "
+                    "OPENHAB_JS_LIB_PATH to the mount point.",
+        }
+    store = JsLibraryStore(OPENHAB_JS_LIB_PATH, OPENHAB_JS_LIB_PROTECTED)
+    mutating = action in ("write", "delete", "restore")
+    entry: Dict[str, Any] = {
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "tool": "manage_js_libraries",
+        # the content itself is not logged, only what changed (sha256 values in the result)
+        "params": {"action": action, "path": path, "backup": backup,
+                   "content_bytes": len(content.encode("utf-8")) if content is not None else None},
+    }
+    try:
+        if action == "list":
+            return store.list_libraries()
+        if not path:
+            return {"error": f"path is required for {action}"}
+        if action == "read":
+            return store.read_file(path)
+        if action == "history":
+            return store.list_history(path)
+        if action == "write":
+            if content is None:
+                return {"error": "content is required for write"}
+            result = store.write_file(path, content, expected_sha256)
+        elif action == "delete":
+            result = store.delete_file(path, expected_sha256)
+        elif action == "restore":
+            if not backup:
+                return {"error": "backup is required for restore (see action 'history')"}
+            result = store.restore(path, backup)
+        else:
+            return {"error": f"Unknown action '{action}'. Use: list | read | write | delete | history | restore"}
+        entry["outcome"] = "success"
+        entry["result"] = {k: v for k, v in result.items() if k != "content"}
+        _append_admin_change(entry)
+        return result
+    except (JsLibError, OSError) as e:
+        if mutating:
+            entry["outcome"] = "error"
+            entry["error"] = str(e)
+            _append_admin_change(entry)
+        return {"error": str(e)}
 
 
 @mcp.tool()
