@@ -2035,6 +2035,27 @@ class OpenHABClient:
         response.raise_for_status()
         return response.json()
 
+    def get_ui_component(self, namespace: str, uid: str) -> Optional[Dict[str, Any]]:
+        """Fetch a single UI component, or None if it does not exist."""
+        response = self.session.get(f"{self.base_url}/rest/ui/components/{namespace}/{uid}")
+        if response.status_code == 404:
+            return None
+        response.raise_for_status()
+        return response.json()
+
+    def create_ui_component(self, namespace: str, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Create a UI component in the given namespace."""
+        response = self.session.post(f"{self.base_url}/rest/ui/components/{namespace}", json=data)
+        response.raise_for_status()
+        return response.json()
+
+    def delete_ui_component(self, namespace: str, uid: str) -> None:
+        """Delete a UI component."""
+        response = self.session.delete(f"{self.base_url}/rest/ui/components/{namespace}/{uid}")
+        if response.status_code == 404:
+            raise ValueError(f"UI component '{uid}' in namespace '{namespace}' not found")
+        response.raise_for_status()
+
     # ===== Inventory & Diagnose Support =====
 
     def get_all_items_raw(self) -> List[Dict[str, Any]]:

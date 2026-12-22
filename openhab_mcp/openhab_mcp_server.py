@@ -42,6 +42,9 @@ from openhab_mcp.health import analyze_model_health as _analyze_model_health
 from openhab_mcp import suppressions as _suppressions
 from openhab_mcp.admin_changelog import audit_log, read_entries as _read_admin_changes, _append as _append_admin_change
 from openhab_mcp.js_libs import JsLibraryStore, JsLibError
+from openhab_mcp.ui_components import UiComponentManager, UiHistory, UiComponentError
+from openhab_mcp.render import RenderError, UiRenderer, render_component
+from mcp.server.fastmcp.utilities.types import Image
 
 # Load environment variables from .env file
 env_file = Path(".env")
@@ -83,6 +86,14 @@ logger.info("  OPENHAB_MCP_REDACT_SECRETS: " + os.environ.get("OPENHAB_MCP_REDAC
 
 OPENHAB_LOG_PATH = os.environ.get("OPENHAB_LOG_PATH")
 OPENHAB_JS_LIB_PATH = os.environ.get("OPENHAB_JS_LIB_PATH")
+# default next to the admin changelog, which lives on the persistent data volume in the Docker setup
+OPENHAB_RENDER_CDP_URL = os.environ.get("OPENHAB_RENDER_CDP_URL")
+OPENHAB_RENDER_UI_URL = os.environ.get("OPENHAB_RENDER_UI_URL") or OPENHAB_URL
+logger.info(f"  OPENHAB_RENDER_CDP_URL: {OPENHAB_RENDER_CDP_URL or 'Not set (render_ui disabled)'}")
+UI_HISTORY_PATH = os.environ.get(
+    "UI_HISTORY_PATH",
+    os.path.join(os.path.dirname(os.environ.get("ADMIN_CHANGELOG_PATH", "")) or ".", "ui_history"),
+)
 OPENHAB_JS_LIB_PROTECTED = [
     p.strip() for p in os.environ.get("OPENHAB_JS_LIB_PROTECTED", "openhab").split(",") if p.strip()
 ]
@@ -1622,6 +1633,145 @@ def manage_js_libraries(
             entry["error"] = str(e)
             _append_admin_change(entry)
         return {"error": str(e)}
+
+
+def _ui_manager() -> UiComponentManager:
+    names: Optional[set] = None
+
+    def item_exists(name: str) -> bool:
+        nonlocal names
+        if names is None:
+            names = {i.get("name") for i in openhab_client.get_all_items_raw()}
+        return name in names
+
+    return UiComponentManager(openhab_client, UiHistory(UI_HISTORY_PATH), item_exists)
+
+
+@mcp.tool()
+def manage_ui_components(
+    action: str = Field(..., description="list | read | write | delete | history | restore"),
+    kind: str = Field("page", description="'page' (Main UI pages, ui:page) or 'widget' (personal widgets, ui:widget)"),
+    uid: Optional[str] = Field(None, description="UID of the page/widget. Required for all actions except list."),
+    content: Optional[str] = Field(
+        None,
+        description="Full component as YAML (same format as the Main UI code tab) or JSON. Used by: write.",
+    ),
+    expected_sha256: Optional[str] = Field(
+        None,
+        description="Optimistic lock. write/delete: sha256 from the last read; fails if the component changed "
+                    "since. 'new' = only create. Omit to skip the check.",
+    ),
+    dry_run: bool = Field(False, description="write: validate and report warnings without saving"),
+    format: str = Field("yaml", description="read: 'yaml' (default) or 'json'"),
+    backup: Optional[str] = Field(None, description="Backup timestamp from history. Used by: restore."),
+) -> Dict[str, Any]:
+    """Create and edit Main UI pages and personal widgets.
+
+      list     — pages/widgets with label, root component, tags (pages: sidebar, order)
+      read     — full component as YAML (or JSON) plus its sha256
+      write    — create or replace; validates the structure, reports unknown Items and widgets
+                 as warnings; the previous version is kept as a backup (dry_run to only check)
+      delete   — delete (backup kept)
+      history  — backups of a component, newest first
+      restore  — write a backup back
+
+    Structure: uid, component (root), config, props (widgets), tags, slots
+    (slot name -> list of child components). Pages use a page component such as
+    oh-layout-page; personal widgets are used on pages as component 'widget:<uid>'
+    with their props in config. Read an existing page or widget first to follow
+    its conventions.
+    """
+    manager = _ui_manager()
+    mutating = action in ("write", "delete", "restore")
+    entry: Dict[str, Any] = {
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "tool": "manage_ui_components",
+        "params": {"action": action, "kind": kind, "uid": uid, "backup": backup, "dry_run": dry_run,
+                   "content_bytes": len(content.encode("utf-8")) if content is not None else None},
+    }
+    try:
+        if action == "list":
+            return manager.list(kind)
+        if not uid:
+            return {"error": f"uid is required for {action}"}
+        if action == "read":
+            return manager.read(kind, uid, format)
+        if action == "history":
+            return manager.list_history(kind, uid)
+        if action == "write":
+            if content is None:
+                return {"error": "content is required for write"}
+            result = manager.write(kind, uid, content, expected_sha256, dry_run)
+            if dry_run:
+                return result
+        elif action == "delete":
+            result = manager.delete(kind, uid, expected_sha256)
+        elif action == "restore":
+            if not backup:
+                return {"error": "backup is required for restore (see action 'history')"}
+            result = manager.restore(kind, uid, backup)
+        else:
+            return {"error": f"Unknown action '{action}'. Use: list | read | write | delete | history | restore"}
+        entry["outcome"] = "success"
+        entry["result"] = result
+        _append_admin_change(entry)
+        return result
+    except Exception as e:
+        if mutating:
+            entry["outcome"] = "error"
+            entry["error"] = str(e)
+            _append_admin_change(entry)
+        return {"error": str(e)}
+
+
+@mcp.tool()
+async def render_ui(
+    uid: str = Field(..., description="UID of the page or personal widget"),
+    kind: str = Field("page", description="'page' or 'widget' (rendered on a temporary hidden page)"),
+    width: int = Field(390, description="Viewport width in px: 390 ≈ phone, 820 ≈ tablet, 1280 ≈ desktop"),
+    height: int = Field(844, description="Viewport height in px (with full_page the image can be taller)"),
+    theme: str = Field("light", description="'light' or 'dark'"),
+    full_page: bool = Field(True, description="Capture the whole scrollable page instead of only the viewport"),
+    scale: float = Field(1.0, description="Device pixel ratio 1–3 (higher = sharper, larger image)"),
+    widget_props: Optional[Dict[str, Any]] = Field(
+        None, description="kind=widget: props to pass to the widget, e.g. {'item': 'Kitchen_Light'}"),
+    settle_ms: int = Field(1500, description="Extra wait after the page rendered (charts, images), max 10000"),
+    click: Optional[List[str]] = Field(
+        None, description="Clicks before the screenshot, in order, e.g. to open a popup, popover or sheet: "
+                          "visible text ('Wohnzimmer', 'Close', 'Back'), 'css:<selector>' or 'key:<Key>'. Each click targets the "
+                          "topmost visible match. Item commands and other changes are blocked while rendering. "
+                          "With clicks only the viewport is captured."),
+) -> Any:
+    """Screenshot a Main UI page or personal widget as it looks in the browser.
+
+    Use it after manage_ui_components writes to check layout, colors and texts, and with
+    `click` to look at popups, popovers and sheets. Nothing is switched: the browser may
+    only read while rendering (blocked attempts are listed in blocked_requests).
+    Item states are live. Requires OPENHAB_RENDER_CDP_URL (headless Chrome, e.g.
+    the chromedp/headless-shell container) and a Main UI reachable from that browser
+    (OPENHAB_RENDER_UI_URL).
+    """
+    if not OPENHAB_RENDER_CDP_URL:
+        return {"error": "OPENHAB_RENDER_CDP_URL is not configured.",
+                "hint": "Run a headless Chrome next to this server (e.g. chromedp/headless-shell) and set "
+                        "OPENHAB_RENDER_CDP_URL=http://<host>:9222 and OPENHAB_RENDER_UI_URL to the Main UI."}
+    renderer = UiRenderer(OPENHAB_RENDER_CDP_URL, OPENHAB_RENDER_UI_URL,
+                          os.environ.get("OPENHAB_RENDER_USERNAME"), os.environ.get("OPENHAB_RENDER_PASSWORD"))
+    try:
+        png, meta = await render_component(
+            renderer, openhab_client, kind, uid, widget_props,
+            width=width, height=height, dark=(theme == "dark"), full_page=full_page,
+            scale=scale, settle_ms=settle_ms, clicks=click)
+    except RenderError as e:
+        return {"error": str(e)}
+    except Exception as e:
+        logger.exception("render_ui failed")
+        return {"error": f"rendering failed: {e}"}
+    meta.update({"width": width, "theme": theme, "bytes": len(png)})
+    if meta.get("blocked_requests"):
+        meta["note"] = ("Blocked requests were not sent: nothing was switched. The UI may show the control "
+                        "as changed and a 'Communication failure' toast; the real item states are unchanged.")
+    return [Image(data=png, format="png"), meta]
 
 
 @mcp.tool()

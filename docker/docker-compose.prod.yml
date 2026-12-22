@@ -12,6 +12,7 @@ services:
       - TZ=Europe/Berlin  # must match openHAB timezone for manage_logs time filters
       - HEALTH_SUPPRESSIONS_PATH=/app/data/health_suppressions.json
       - ADMIN_CHANGELOG_PATH=/app/data/admin_changelog.jsonl
+      - UI_HISTORY_PATH=/app/data/ui_history
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request, json; req = urllib.request.Request('http://localhost:8000/mcp', data=json.dumps({'jsonrpc':'2.0','method':'ping','id':1}).encode(), headers={'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream'}); urllib.request.urlopen(req, timeout=5)"]
       interval: 30s
@@ -22,6 +23,15 @@ services:
       - ./data:/app/data                              # health suppressions and other persistent data
       - /opt/openhab/userdata/logs:/app/logs:ro       # openHAB log directory for manage_logs
       # - /opt/openhab/conf/automation/js/node_modules:/app/js-lib   # shared JS libraries (manage_js_libraries), needs OPENHAB_JS_LIB_PATH=/app/js-lib
+    networks:
+      - openhab-network
+
+  # optional: headless Chrome for render_ui (set OPENHAB_RENDER_CDP_URL=http://chrome:9222 in .env)
+  chrome:
+    image: chromedp/headless-shell:latest
+    container_name: openhab-mcp-chrome
+    restart: unless-stopped
+    shm_size: 256m
     networks:
       - openhab-network
 
