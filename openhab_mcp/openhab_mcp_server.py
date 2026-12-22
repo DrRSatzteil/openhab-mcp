@@ -1731,7 +1731,7 @@ async def render_ui(
     width: int = Field(390, description="Viewport width in px: 390 ≈ phone, 820 ≈ tablet, 1280 ≈ desktop"),
     height: int = Field(844, description="Viewport height in px (with full_page the image can be taller)"),
     theme: str = Field("light", description="'light' or 'dark'"),
-    full_page: bool = Field(True, description="Capture the whole scrollable page instead of only the viewport"),
+    full_page: bool = Field(True, description="Capture the whole scrollable page instead of only the viewport (up to 4000 px high)"),
     scale: float = Field(1.0, description="Device pixel ratio 1–3 (higher = sharper, larger image)"),
     widget_props: Optional[Dict[str, Any]] = Field(
         None, description="kind=widget: props to pass to the widget, e.g. {'item': 'Kitchen_Light'}"),

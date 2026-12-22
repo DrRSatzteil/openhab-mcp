@@ -30,6 +30,12 @@ MAX_CLICKS = 10
 # Everything else (item commands, UI saves, rule runs) is blocked so a click can never change anything.
 ALLOWED_WRITE_PATHS = ("/auth", "/rest/auth/token", "/rest/events/states")
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
+# height the viewport needs so the scrolling page content fits without scrolling
+FULL_HEIGHT_JS = """sel => {
+  const c = document.querySelector(sel);
+  if (!c) return 0;
+  return Math.ceil(c.getBoundingClientRect().top + c.scrollHeight + 8);
+}"""
 
 
 class RenderError(RuntimeError):
@@ -196,8 +202,14 @@ class UiRenderer:
                 await page.wait_for_timeout(max(0, min(10000, int(settle_ms))))
                 for i, (how, value) in enumerate(steps, 1):
                     await self._click(page, i, how, value)
-                # popups/popovers are fixed to the viewport, a full-page capture would cut them off
-                png = await page.screenshot(full_page=full_page and not steps, type="png")
+                if full_page and not steps:
+                    # the Main UI scrolls inside .page-content, not the document: grow the viewport instead
+                    needed = await page.evaluate(FULL_HEIGHT_JS, PAGE_SELECTOR)
+                    if needed and needed > height:
+                        await page.set_viewport_size({"width": width, "height": min(MAX_HEIGHT, int(needed))})
+                        await page.wait_for_timeout(700)
+                # popups/popovers are fixed to the viewport, so with clicks only the viewport is captured
+                png = await page.screenshot(type="png")
                 return png, page.url, {"blocked_requests": blocked}
             finally:
                 await context.close()
