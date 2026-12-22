@@ -21,6 +21,7 @@ services:
     volumes:
       - ./data:/app/data                              # health suppressions and other persistent data
       - /opt/openhab/userdata/logs:/app/logs:ro       # openHAB log directory for manage_logs
+      # - /opt/openhab/conf/automation/js/node_modules:/app/js-lib   # shared JS libraries (manage_js_libraries), needs OPENHAB_JS_LIB_PATH=/app/js-lib
     networks:
       - openhab-network
 
