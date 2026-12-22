@@ -18,13 +18,18 @@ import asyncio
 import ipaddress
 import socket
 import uuid
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse, urlunparse
 
 PREVIEW_PREFIX = "mcp_preview_"
 PAGE_SELECTOR = ".page-current .page-content"
 MIN_WIDTH, MAX_WIDTH = 320, 2560
 MIN_HEIGHT, MAX_HEIGHT = 400, 4000
+MAX_CLICKS = 10
+# requests the browser may send besides GET: login and the subscription for live item states.
+# Everything else (item commands, UI saves, rule runs) is blocked so a click can never change anything.
+ALLOWED_WRITE_PATHS = ("/auth", "/rest/auth/token", "/rest/events/states")
+SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 
 
 class RenderError(RuntimeError):
@@ -67,6 +72,27 @@ def preview_page(widget_uid: str, props: Optional[Dict[str, Any]], page_uid: str
     }
 
 
+def is_allowed_request(method: str, url: str) -> bool:
+    if method.upper() in SAFE_METHODS:
+        return True
+    path = urlparse(url).path
+    return any(path == p or path.startswith(p + "/") for p in ALLOWED_WRITE_PATHS)
+
+
+def parse_click(step: str) -> Tuple[str, str]:
+    """'css:<selector>', 'key:<Key>' or plain visible text."""
+    step = (step or "").strip()
+    if not step:
+        raise RenderError("empty click step")
+    for prefix in ("css:", "key:"):
+        if step.startswith(prefix):
+            value = step[len(prefix):].strip()
+            if not value:
+                raise RenderError(f"empty value in click step '{step}'")
+            return prefix[:-1], value
+    return "text", step
+
+
 class UiRenderer:
     def __init__(self, cdp_url: str, ui_url: str, username: Optional[str] = None, password: Optional[str] = None):
         self.cdp_url = cdp_url
@@ -86,8 +112,43 @@ class UiRenderer:
         except Exception:
             raise RenderError("login to the Main UI failed (check OPENHAB_RENDER_USERNAME/PASSWORD)")
 
+    async def _click(self, page, index: int, how: str, value: str) -> None:
+        try:
+            if how == "key":
+                await page.keyboard.press(value)
+            else:
+                # the topmost layer wins: an open popup/popover/sheet before the page below it
+                if how == "css":
+                    locator = page.locator(value)
+                else:
+                    locator = page.get_by_text(value, exact=True)
+                    if await locator.count() == 0:
+                        locator = page.get_by_text(value)
+                count = await locator.count()
+                target = None
+                for n in range(count - 1, -1, -1):
+                    if await locator.nth(n).is_visible():
+                        target = locator.nth(n)
+                        break
+                if target is None:
+                    raise RenderError(f"click {index}: nothing visible matches {how} '{value}'")
+                # click where a person would: the element's centre, whatever layer receives it there
+                # (the Main UI puts e.g. a cell's background on top of its own text)
+                await target.scroll_into_view_if_needed(timeout=5000)
+                box = await target.bounding_box()
+                if not box:
+                    raise RenderError(f"click {index}: {how} '{value}' has no visible area")
+                await page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+            # let popup/sheet animations finish
+            await page.wait_for_timeout(900)
+        except RenderError:
+            raise
+        except Exception as e:
+            raise RenderError(f"click {index} ({how} '{value}') failed: {str(e).splitlines()[0]}")
+
     async def screenshot(self, path: str, width: int, height: int, dark: bool, full_page: bool,
-                         scale: float, settle_ms: int) -> Tuple[bytes, str]:
+                         scale: float, settle_ms: int, clicks: Optional[List[str]] = None
+                         ) -> Tuple[bytes, str, Dict[str, Any]]:
         try:
             from playwright.async_api import async_playwright
         except ImportError:
@@ -96,6 +157,10 @@ class UiRenderer:
         height = max(MIN_HEIGHT, min(MAX_HEIGHT, int(height)))
         scale = max(1.0, min(3.0, float(scale)))
         url = f"{self.ui_url}{path}"
+        steps = [parse_click(c) for c in (clicks or [])]
+        if len(steps) > MAX_CLICKS:
+            raise RenderError(f"at most {MAX_CLICKS} click steps")
+        blocked: List[str] = []
         async with async_playwright() as p:
             try:
                 browser = await p.chromium.connect_over_cdp(cdp_endpoint(self.cdp_url), timeout=15000)
@@ -104,6 +169,15 @@ class UiRenderer:
             context = await browser.new_context(viewport={"width": width, "height": height},
                                                 device_scale_factor=scale,
                                                 color_scheme="dark" if dark else "light")
+            async def guard(route):
+                req = route.request
+                if is_allowed_request(req.method, req.url):
+                    await route.continue_()
+                else:
+                    blocked.append(f"{req.method} {urlparse(req.url).path}")
+                    await route.abort()
+
+            await context.route("**/*", guard)
             try:
                 page = await context.new_page()
                 # the Main UI keeps an event stream open, so "networkidle" is never reached
@@ -120,8 +194,11 @@ class UiRenderer:
                 except Exception:
                     raise RenderError(f"page did not render within 15 s (now at {page.url})")
                 await page.wait_for_timeout(max(0, min(10000, int(settle_ms))))
-                png = await page.screenshot(full_page=full_page, type="png")
-                return png, page.url
+                for i, (how, value) in enumerate(steps, 1):
+                    await self._click(page, i, how, value)
+                # popups/popovers are fixed to the viewport, a full-page capture would cut them off
+                png = await page.screenshot(full_page=full_page and not steps, type="png")
+                return png, page.url, {"blocked_requests": blocked}
             finally:
                 await context.close()
                 await browser.close()
@@ -133,16 +210,16 @@ async def render_component(renderer: UiRenderer, client: Any, kind: str, uid: st
     if kind == "page":
         if client.get_ui_component("ui:page", uid) is None:
             raise RenderError(f"page '{uid}' not found")
-        png, url = await renderer.screenshot(f"/page/{uid}", **opts)
-        return png, {"kind": kind, "uid": uid, "url": url}
+        png, url, info = await renderer.screenshot(f"/page/{uid}", **opts)
+        return png, {"kind": kind, "uid": uid, "url": url, **info}
     if kind == "widget":
         if client.get_ui_component("ui:widget", uid) is None:
             raise RenderError(f"widget '{uid}' not found")
         page_uid = PREVIEW_PREFIX + uuid.uuid4().hex[:10]
         await asyncio.to_thread(client.create_ui_component, "ui:page", preview_page(uid, widget_props, page_uid))
         try:
-            png, url = await renderer.screenshot(f"/page/{page_uid}", **opts)
+            png, url, info = await renderer.screenshot(f"/page/{page_uid}", **opts)
         finally:
             await asyncio.to_thread(client.delete_ui_component, "ui:page", page_uid)
-        return png, {"kind": kind, "uid": uid, "preview_page": page_uid}
+        return png, {"kind": kind, "uid": uid, "preview_page": page_uid, **info}
     raise RenderError("kind must be 'page' or 'widget'")

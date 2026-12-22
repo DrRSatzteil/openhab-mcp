@@ -3,7 +3,8 @@ import asyncio
 import pytest
 
 from openhab_mcp import render
-from openhab_mcp.render import PREVIEW_PREFIX, RenderError, cdp_endpoint, preview_page, render_component
+from openhab_mcp.render import (PREVIEW_PREFIX, RenderError, cdp_endpoint, is_allowed_request, parse_click,
+                                preview_page, render_component)
 
 
 def test_cdp_endpoint_keeps_ip_and_localhost():
@@ -32,7 +33,7 @@ class FakeRenderer:
         self.paths.append(path)
         if self.fail:
             raise RenderError("boom")
-        return b"png", "http://ui" + path
+        return b"png", "http://ui" + path, {"blocked_requests": []}
 
 
 class FakeClient:
@@ -69,3 +70,26 @@ def test_widget_preview_page_is_always_deleted(fail):
         asyncio.run(render_component(r, client, "widget", "card", {"item": "X"}))
     assert client.created and client.created == client.deleted
     assert client.created[0].startswith(PREVIEW_PREFIX)
+
+
+@pytest.mark.parametrize("method,url,ok", [
+    ("GET", "http://oh/rest/items/X", True),
+    ("POST", "http://oh/rest/items/X", False),
+    ("PUT", "http://oh/rest/items/X/state", False),
+    ("PUT", "http://oh/rest/ui/components/ui:page/p", False),
+    ("POST", "http://oh/rest/rules/r/runnow", False),
+    ("POST", "http://oh/rest/events/states/abc", True),
+    ("POST", "http://oh/rest/auth/token?useCookie=true", True),
+    ("POST", "http://oh/auth", True),
+    ("POST", "http://oh/authx", False),
+])
+def test_request_guard(method, url, ok):
+    assert is_allowed_request(method, url) is ok
+
+
+def test_parse_click():
+    assert parse_click("Wohnzimmer") == ("text", "Wohnzimmer")
+    assert parse_click("css: .popup .close") == ("css", ".popup .close")
+    assert parse_click("key:Escape") == ("key", "Escape")
+    with pytest.raises(RenderError):
+        parse_click("css:")

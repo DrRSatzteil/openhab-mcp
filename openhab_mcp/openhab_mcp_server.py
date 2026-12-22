@@ -1736,10 +1736,17 @@ async def render_ui(
     widget_props: Optional[Dict[str, Any]] = Field(
         None, description="kind=widget: props to pass to the widget, e.g. {'item': 'Kitchen_Light'}"),
     settle_ms: int = Field(1500, description="Extra wait after the page rendered (charts, images), max 10000"),
+    click: Optional[List[str]] = Field(
+        None, description="Clicks before the screenshot, in order, e.g. to open a popup, popover or sheet: "
+                          "visible text ('Wohnzimmer', 'Close', 'Back'), 'css:<selector>' or 'key:<Key>'. Each click targets the "
+                          "topmost visible match. Item commands and other changes are blocked while rendering. "
+                          "With clicks only the viewport is captured."),
 ) -> Any:
     """Screenshot a Main UI page or personal widget as it looks in the browser.
 
-    Use it after manage_ui_components writes to check layout, colors and texts.
+    Use it after manage_ui_components writes to check layout, colors and texts, and with
+    `click` to look at popups, popovers and sheets. Nothing is switched: the browser may
+    only read while rendering (blocked attempts are listed in blocked_requests).
     Item states are live. Requires OPENHAB_RENDER_CDP_URL (headless Chrome, e.g.
     the chromedp/headless-shell container) and a Main UI reachable from that browser
     (OPENHAB_RENDER_UI_URL).
@@ -1754,13 +1761,16 @@ async def render_ui(
         png, meta = await render_component(
             renderer, openhab_client, kind, uid, widget_props,
             width=width, height=height, dark=(theme == "dark"), full_page=full_page,
-            scale=scale, settle_ms=settle_ms)
+            scale=scale, settle_ms=settle_ms, clicks=click)
     except RenderError as e:
         return {"error": str(e)}
     except Exception as e:
         logger.exception("render_ui failed")
         return {"error": f"rendering failed: {e}"}
     meta.update({"width": width, "theme": theme, "bytes": len(png)})
+    if meta.get("blocked_requests"):
+        meta["note"] = ("Blocked requests were not sent: nothing was switched. The UI may show the control "
+                        "as changed and a 'Communication failure' toast; the real item states are unchanged.")
     return [Image(data=png, format="png"), meta]
 
 

@@ -312,7 +312,9 @@ The MCP server provides a comprehensive set of tools for managing your openHAB s
   personal widgets (`ui:widget`). Validates the structure, warns about unknown Items/widgets, supports `dry_run`,
   and keeps a backup of every replaced or deleted version (`UI_HISTORY_PATH`, default next to the admin changelog).
 - `render_ui` - Screenshot of a Main UI page or personal widget (phone/tablet/desktop width, light/dark theme),
-  returned as an image. Widgets are rendered on a temporary hidden page. Needs a headless Chrome reachable over
+  returned as an image. Widgets are rendered on a temporary hidden page. With `click` (visible text, `css:` selector
+  or `key:`) popups, popovers and sheets can be opened first; while rendering the browser may only read, so clicks
+  on controls never send commands. Needs a headless Chrome reachable over
   the DevTools protocol, e.g.:
   ```yaml
   chrome:
