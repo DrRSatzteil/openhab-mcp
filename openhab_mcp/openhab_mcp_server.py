@@ -43,6 +43,8 @@ from openhab_mcp import suppressions as _suppressions
 from openhab_mcp.admin_changelog import audit_log, read_entries as _read_admin_changes, _append as _append_admin_change
 from openhab_mcp.js_libs import JsLibraryStore, JsLibError
 from openhab_mcp.ui_components import UiComponentManager, UiHistory, UiComponentError
+from openhab_mcp.render import RenderError, UiRenderer, render_component
+from mcp.server.fastmcp.utilities.types import Image
 
 # Load environment variables from .env file
 env_file = Path(".env")
@@ -85,6 +87,9 @@ logger.info("  OPENHAB_MCP_REDACT_SECRETS: " + os.environ.get("OPENHAB_MCP_REDAC
 OPENHAB_LOG_PATH = os.environ.get("OPENHAB_LOG_PATH")
 OPENHAB_JS_LIB_PATH = os.environ.get("OPENHAB_JS_LIB_PATH")
 # default next to the admin changelog, which lives on the persistent data volume in the Docker setup
+OPENHAB_RENDER_CDP_URL = os.environ.get("OPENHAB_RENDER_CDP_URL")
+OPENHAB_RENDER_UI_URL = os.environ.get("OPENHAB_RENDER_UI_URL") or OPENHAB_URL
+logger.info(f"  OPENHAB_RENDER_CDP_URL: {OPENHAB_RENDER_CDP_URL or 'Not set (render_ui disabled)'}")
 UI_HISTORY_PATH = os.environ.get(
     "UI_HISTORY_PATH",
     os.path.join(os.path.dirname(os.environ.get("ADMIN_CHANGELOG_PATH", "")) or ".", "ui_history"),
@@ -1717,6 +1722,46 @@ def manage_ui_components(
             entry["error"] = str(e)
             _append_admin_change(entry)
         return {"error": str(e)}
+
+
+@mcp.tool()
+async def render_ui(
+    uid: str = Field(..., description="UID of the page or personal widget"),
+    kind: str = Field("page", description="'page' or 'widget' (rendered on a temporary hidden page)"),
+    width: int = Field(390, description="Viewport width in px: 390 ≈ phone, 820 ≈ tablet, 1280 ≈ desktop"),
+    height: int = Field(844, description="Viewport height in px (with full_page the image can be taller)"),
+    theme: str = Field("light", description="'light' or 'dark'"),
+    full_page: bool = Field(True, description="Capture the whole scrollable page instead of only the viewport"),
+    scale: float = Field(1.0, description="Device pixel ratio 1–3 (higher = sharper, larger image)"),
+    widget_props: Optional[Dict[str, Any]] = Field(
+        None, description="kind=widget: props to pass to the widget, e.g. {'item': 'Kitchen_Light'}"),
+    settle_ms: int = Field(1500, description="Extra wait after the page rendered (charts, images), max 10000"),
+) -> Any:
+    """Screenshot a Main UI page or personal widget as it looks in the browser.
+
+    Use it after manage_ui_components writes to check layout, colors and texts.
+    Item states are live. Requires OPENHAB_RENDER_CDP_URL (headless Chrome, e.g.
+    the chromedp/headless-shell container) and a Main UI reachable from that browser
+    (OPENHAB_RENDER_UI_URL).
+    """
+    if not OPENHAB_RENDER_CDP_URL:
+        return {"error": "OPENHAB_RENDER_CDP_URL is not configured.",
+                "hint": "Run a headless Chrome next to this server (e.g. chromedp/headless-shell) and set "
+                        "OPENHAB_RENDER_CDP_URL=http://<host>:9222 and OPENHAB_RENDER_UI_URL to the Main UI."}
+    renderer = UiRenderer(OPENHAB_RENDER_CDP_URL, OPENHAB_RENDER_UI_URL,
+                          os.environ.get("OPENHAB_RENDER_USERNAME"), os.environ.get("OPENHAB_RENDER_PASSWORD"))
+    try:
+        png, meta = await render_component(
+            renderer, openhab_client, kind, uid, widget_props,
+            width=width, height=height, dark=(theme == "dark"), full_page=full_page,
+            scale=scale, settle_ms=settle_ms)
+    except RenderError as e:
+        return {"error": str(e)}
+    except Exception as e:
+        logger.exception("render_ui failed")
+        return {"error": f"rendering failed: {e}"}
+    meta.update({"width": width, "theme": theme, "bytes": len(png)})
+    return [Image(data=png, format="png"), meta]
 
 
 @mcp.tool()
