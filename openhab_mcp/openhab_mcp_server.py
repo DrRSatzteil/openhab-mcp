@@ -1550,7 +1550,8 @@ def manage_js_libraries(
         description="File path relative to automation/js/node_modules, e.g. 'echo/index.js'. "
                     "Required for all actions except list.",
     ),
-    content: Optional[str] = Field(
+    # plain `str` (not Optional[str]): FastMCP would otherwise json.loads() JSON-looking text into a dict
+    content: str = Field(
         None,
         description="Full new file content (UTF-8). Used by: write.",
     ),
@@ -1652,7 +1653,8 @@ def manage_ui_components(
     action: str = Field(..., description="list | read | write | delete | history | restore"),
     kind: str = Field("page", description="'page' (Main UI pages, ui:page) or 'widget' (personal widgets, ui:widget)"),
     uid: Optional[str] = Field(None, description="UID of the page/widget. Required for all actions except list."),
-    content: Optional[str] = Field(
+    # plain `str` (not Optional[str]): FastMCP would otherwise json.loads() JSON content into a dict
+    content: str = Field(
         None,
         description="Full component as YAML (same format as the Main UI code tab) or JSON. Used by: write.",
     ),
