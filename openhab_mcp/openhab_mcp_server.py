@@ -42,6 +42,7 @@ from openhab_mcp.health import analyze_model_health as _analyze_model_health
 from openhab_mcp import suppressions as _suppressions
 from openhab_mcp.admin_changelog import audit_log, read_entries as _read_admin_changes, _append as _append_admin_change
 from openhab_mcp.js_libs import JsLibraryStore, JsLibError
+from openhab_mcp.ui_components import UiComponentManager, UiHistory, UiComponentError
 
 # Load environment variables from .env file
 env_file = Path(".env")
@@ -83,6 +84,11 @@ logger.info("  OPENHAB_MCP_REDACT_SECRETS: " + os.environ.get("OPENHAB_MCP_REDAC
 
 OPENHAB_LOG_PATH = os.environ.get("OPENHAB_LOG_PATH")
 OPENHAB_JS_LIB_PATH = os.environ.get("OPENHAB_JS_LIB_PATH")
+# default next to the admin changelog, which lives on the persistent data volume in the Docker setup
+UI_HISTORY_PATH = os.environ.get(
+    "UI_HISTORY_PATH",
+    os.path.join(os.path.dirname(os.environ.get("ADMIN_CHANGELOG_PATH", "")) or ".", "ui_history"),
+)
 OPENHAB_JS_LIB_PROTECTED = [
     p.strip() for p in os.environ.get("OPENHAB_JS_LIB_PROTECTED", "openhab").split(",") if p.strip()
 ]
@@ -1617,6 +1623,95 @@ def manage_js_libraries(
         _append_admin_change(entry)
         return result
     except (JsLibError, OSError) as e:
+        if mutating:
+            entry["outcome"] = "error"
+            entry["error"] = str(e)
+            _append_admin_change(entry)
+        return {"error": str(e)}
+
+
+def _ui_manager() -> UiComponentManager:
+    names: Optional[set] = None
+
+    def item_exists(name: str) -> bool:
+        nonlocal names
+        if names is None:
+            names = {i.get("name") for i in openhab_client.get_all_items_raw()}
+        return name in names
+
+    return UiComponentManager(openhab_client, UiHistory(UI_HISTORY_PATH), item_exists)
+
+
+@mcp.tool()
+def manage_ui_components(
+    action: str = Field(..., description="list | read | write | delete | history | restore"),
+    kind: str = Field("page", description="'page' (Main UI pages, ui:page) or 'widget' (personal widgets, ui:widget)"),
+    uid: Optional[str] = Field(None, description="UID of the page/widget. Required for all actions except list."),
+    content: Optional[str] = Field(
+        None,
+        description="Full component as YAML (same format as the Main UI code tab) or JSON. Used by: write.",
+    ),
+    expected_sha256: Optional[str] = Field(
+        None,
+        description="Optimistic lock. write/delete: sha256 from the last read; fails if the component changed "
+                    "since. 'new' = only create. Omit to skip the check.",
+    ),
+    dry_run: bool = Field(False, description="write: validate and report warnings without saving"),
+    format: str = Field("yaml", description="read: 'yaml' (default) or 'json'"),
+    backup: Optional[str] = Field(None, description="Backup timestamp from history. Used by: restore."),
+) -> Dict[str, Any]:
+    """Create and edit Main UI pages and personal widgets.
+
+      list     — pages/widgets with label, root component, tags (pages: sidebar, order)
+      read     — full component as YAML (or JSON) plus its sha256
+      write    — create or replace; validates the structure, reports unknown Items and widgets
+                 as warnings; the previous version is kept as a backup (dry_run to only check)
+      delete   — delete (backup kept)
+      history  — backups of a component, newest first
+      restore  — write a backup back
+
+    Structure: uid, component (root), config, props (widgets), tags, slots
+    (slot name -> list of child components). Pages use a page component such as
+    oh-layout-page; personal widgets are used on pages as component 'widget:<uid>'
+    with their props in config. Read an existing page or widget first to follow
+    its conventions.
+    """
+    manager = _ui_manager()
+    mutating = action in ("write", "delete", "restore")
+    entry: Dict[str, Any] = {
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "tool": "manage_ui_components",
+        "params": {"action": action, "kind": kind, "uid": uid, "backup": backup, "dry_run": dry_run,
+                   "content_bytes": len(content.encode("utf-8")) if content is not None else None},
+    }
+    try:
+        if action == "list":
+            return manager.list(kind)
+        if not uid:
+            return {"error": f"uid is required for {action}"}
+        if action == "read":
+            return manager.read(kind, uid, format)
+        if action == "history":
+            return manager.list_history(kind, uid)
+        if action == "write":
+            if content is None:
+                return {"error": "content is required for write"}
+            result = manager.write(kind, uid, content, expected_sha256, dry_run)
+            if dry_run:
+                return result
+        elif action == "delete":
+            result = manager.delete(kind, uid, expected_sha256)
+        elif action == "restore":
+            if not backup:
+                return {"error": "backup is required for restore (see action 'history')"}
+            result = manager.restore(kind, uid, backup)
+        else:
+            return {"error": f"Unknown action '{action}'. Use: list | read | write | delete | history | restore"}
+        entry["outcome"] = "success"
+        entry["result"] = result
+        _append_admin_change(entry)
+        return result
+    except Exception as e:
         if mutating:
             entry["outcome"] = "error"
             entry["error"] = str(e)

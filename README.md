@@ -31,6 +31,7 @@ This project implements an MCP server that connects to an openHAB instance via i
 - High-level home overview: item counts, thing status, offline devices (`get_home_overview`)
 - Adjust openHAB logger levels at runtime (`manage_logs`)
 - Maintain shared JavaScript libraries for JS Scripting rules (`manage_js_libraries`)
+- Create and edit Main UI pages and personal widgets as YAML (`manage_ui_components`)
 
 #### Model Health Analysis
 - Statistical analysis of the semantic item model (`analyze_model_health`)
@@ -306,6 +307,9 @@ The MCP server provides a comprehensive set of tools for managing your openHAB s
 - `rename_item` - Atomic rename with reference updates across rules, UI pages and groups
 - `get_home_overview` - High-level home snapshot: counts, thing status, offline devices
 - `manage_logs` - View and adjust openHAB logger levels
+- `manage_ui_components` - List, read (YAML/JSON + sha256), write, delete and restore Main UI pages (`ui:page`) and
+  personal widgets (`ui:widget`). Validates the structure, warns about unknown Items/widgets, supports `dry_run`,
+  and keeps a backup of every replaced or deleted version (`UI_HISTORY_PATH`, default next to the admin changelog).
 - `manage_js_libraries` - List, read, write and delete files of shared JS libraries in `automation/js/node_modules`
   (optimistic locking via sha256, backup of every previous version, restore; protected npm packages stay untouched).
   openHAB reloads rules that `require()` a changed library automatically. Needs a writable mount:
