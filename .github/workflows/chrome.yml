@@ -12,9 +12,6 @@ on:
     - cron: "17 4 * * 1"
   workflow_dispatch:
 
-env:
-  IMAGE: ghcr.io/${{ github.repository }}-chrome
-
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -24,6 +21,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Image name
+        # registry paths must be lowercase, the repository owner is not
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}-chrome" >> "$GITHUB_ENV"
 
       - name: Log in to GHCR
         if: github.event_name != 'pull_request'
