@@ -318,7 +318,9 @@ The MCP server provides a comprehensive set of tools for managing your openHAB s
   the DevTools protocol, e.g.:
   ```yaml
   chrome:
-    image: chromedp/headless-shell:latest
+    # chromedp/headless-shell with Roboto, so text widths are close to phones (see docker/chrome);
+    # plain chromedp/headless-shell:latest works too, but its DejaVu font runs wider
+    image: ghcr.io/drrsatzteil/openhab-mcp-chrome:latest
     restart: unless-stopped
     shm_size: 256m
   # openhab-mcp environment:
