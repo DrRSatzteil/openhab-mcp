@@ -28,7 +28,8 @@ services:
 
   # optional: headless Chrome for render_ui (set OPENHAB_RENDER_CDP_URL=http://chrome:9222 in .env)
   chrome:
-    image: chromedp/headless-shell:latest
+    # chromedp/headless-shell plus Roboto (see docker/chrome), rebuilt weekly
+    image: ghcr.io/drrsatzteil/openhab-mcp-chrome:latest
     container_name: openhab-mcp-chrome
     restart: unless-stopped
     shm_size: 256m
