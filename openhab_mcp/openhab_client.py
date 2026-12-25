@@ -240,6 +240,32 @@ class OpenHABClient:
         
         return result["items"][0]
 
+    def _resolve_semantic_tag_names(self, semantic_tags: Optional[List[str]]) -> List[str]:
+        """
+        Convert semantic tag UIDs or plain names to the names openHAB stores on items
+
+        Args:
+            semantic_tags: Tag UIDs (e.g. "Point_Status") and/or names (e.g. "Status")
+
+        Returns:
+            List of tag names in the given order, without duplicates
+
+        Raises:
+            ValueError: If a tag does not exist
+        """
+        if not semantic_tags:
+            return []
+        all_tags = self.list_semantic_tags()
+        names = {tag["name"]: tag["name"] for tag in all_tags}
+        names.update({tag["uid"]: tag["name"] for tag in all_tags})
+        unknown = [tag for tag in semantic_tags if tag not in names]
+        if unknown:
+            raise ValueError(
+                f"Unknown semantic tag(s): {', '.join(unknown)}. "
+                "Use a tag UID (e.g. 'Point_Status') or name (e.g. 'Status') from list_semantic_tags."
+            )
+        return list(dict.fromkeys(names[tag] for tag in semantic_tags))
+
     def create_item(self, item: ItemCreate) -> Dict[str, Any]:
         """
         Create a new item
@@ -262,13 +288,9 @@ class OpenHABClient:
         # Handle tags
         payload["tags"] = []
         if "semanticTags" in payload:
-            tags = self.list_semantic_tags()
-            for tag in tags:
-                if tag["uid"] in payload["semanticTags"]:
-                    payload["tags"].append(tag["name"])
-            del payload["semanticTags"]
+            payload["tags"] = self._resolve_semantic_tag_names(payload.pop("semanticTags"))
         if "nonSemanticTags" in payload:
-            payload["tags"] += payload["nonSemanticTags"]
+            payload["tags"] += payload["nonSemanticTags"] or []
             del payload["nonSemanticTags"]
 
         response = self.session.put(
@@ -326,10 +348,7 @@ class OpenHABClient:
         tags_explicitly_set = 'semanticTags' in payload or 'nonSemanticTags' in payload
         tags = []
         if item.semantic_tags:
-            all_tags = self.list_semantic_tags()
-            for tag in all_tags:
-                if tag["uid"] in item.semantic_tags:
-                    tags.append(tag["name"])
+            tags = self._resolve_semantic_tag_names(item.semantic_tags)
         if item.non_semantic_tags:
             tags.extend(item.non_semantic_tags)
 

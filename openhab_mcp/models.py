@@ -71,7 +71,7 @@ class ItemBase(BaseModel):
     type: Optional[str] = Field(None, description="Type of the item")
     label: Optional[str] = Field(None, description="Display label for the item")
     category: Optional[str] = Field(None, description="Category of the item")
-    semantic_tags: Optional[List[str]] = Field(None, description="List of semantic tags for the item", alias="semanticTags")
+    semantic_tags: Optional[List[str]] = Field(None, description="Semantic tags for the item, as UIDs (e.g. 'Point_Status') or names (e.g. 'Status')", alias="semanticTags")
     non_semantic_tags: Optional[List[str]] = Field(None, description="List of non-semantic tag UIDs for the item", alias="nonSemanticTags")
     group_type: Optional[str] = Field(None, description="Type of the group", alias="groupType")
     function: Optional[Dict[str, Any]] = Field(None, description="Function of the item")

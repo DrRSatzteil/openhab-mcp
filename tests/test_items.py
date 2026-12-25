@@ -327,6 +327,23 @@ class TestOpenHABItems(ItemsTestBase):
         self.assertEqual(fetched_group["groupType"], "Dimmer")
         self.assertEqual(fetched_group["function"]["name"], "AVG")
 
+    def test_create_item_accepts_semantic_tag_names(self):
+        """Regression: plain tag names were silently dropped, only UIDs were matched."""
+        self._register(FULL_ITEM)
+        self.client.create_item(ItemCreate(
+            name="TestItem_FullItem", type="Dimmer",
+            semanticTags=["Lighting", "Equipment_Lighting"], nonSemanticTags=["TestTag"],
+        ))
+        self.assertEqual(self.session.put.call_args_list[0][1]["json"]["tags"], ["Lighting", "TestTag"])
+
+    def test_unknown_semantic_tag_is_rejected_before_writing(self):
+        self._register(FULL_ITEM)
+        with self.assertRaisesRegex(ValueError, "Lightning"):
+            self.client.create_item(ItemCreate(name="TestItem_New", type="Switch", semanticTags=["Lightning"]))
+        with self.assertRaisesRegex(ValueError, "Lightning"):
+            self.client.update_item(ItemBase(name="TestItem_FullItem", semanticTags=["Lightning"]))
+        self.session.put.assert_not_called()
+
     def test_update_item_preserves_semantic_tags(self):
         """Regression: update_item must send tags to openHAB when semanticTags is explicitly passed.
         Bug was hasattr(item, 'semanticTags') always False because Pydantic stores as semantic_tags."""
